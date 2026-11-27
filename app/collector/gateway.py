@@ -342,6 +342,21 @@ def collect(request, native=None, windows=None):
             deals = normalize_deals(final, window, max_records=5000)
             if count_verified and (len(final) != expected or count(window.mt5_bounds()) != expected):
                 raise CollectionError("HISTORY_UNAVAILABLE")
+            # Equal counts can hide a changing set of tickets or broker corrections.
+            # Settle this fixed window, retaining only the final identical sample.
+            # A stable sample is NOT proof that all broker history has arrived.
+            for settling in range(3):
+                if {d.ticket: d for d in initial_deals} == {d.ticket: d for d in deals}:
+                    break
+                if settling == 2:
+                    raise CollectionError("HISTORY_UNAVAILABLE")
+                initial_deals = deals
+                identity()
+                time.sleep(1)
+                final = native.history_deals_get(*window.mt5_bounds())
+                deals = normalize_deals(final, window, max_records=5000)
+                if count_verified and len(final) != count(window.mt5_bounds()):
+                    raise CollectionError("HISTORY_UNAVAILABLE")
             older_empty = False
             if count_verified:
                 # Conservative inclusive native endpoint: a boundary deal can delay completion, never skip it.
@@ -361,7 +376,7 @@ def collect(request, native=None, windows=None):
                     "investorVerificationMethod": "trading_password_consent" if consented else access_method, "terminalBuild": verified_build,
                     "account": asdict(account),
                     "windowStartMs": window.start_ms, "windowEndMs": window.end_ms,
-                    **({"rangeCountVerified": True, "olderHistoryEmpty": older_empty} if count_verified else {}),
+                    **({"rangeCountVerified": True, "rangeStableVerified": True, "olderHistoryEmpty": older_empty} if count_verified else {}),
                     **({"backfillBeforeMs": before_ms} if before_ms is not None else {}),
                     **({"recentWindowFloorMs": recent_floor} if adaptive_recent else {}),
                     **({"recentBeforeMs": recent_before} if recent_before is not None else {}),

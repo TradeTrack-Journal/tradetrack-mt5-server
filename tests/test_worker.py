@@ -46,6 +46,36 @@ class GatewayTests(unittest.TestCase):
         self.native.order_send.assert_not_called()
         self.assertNotIn('investorPassword', self.request['credentials'])
 
+    def test_equal_count_different_tickets_must_settle(self):
+        from app.collector.contracts import RawDeal
+        from dataclasses import replace
+        d = RawDeal(ticket='1', order='1', position_id='1', time_msc=1700000000000,
+                    type=0, entry=0, magic='0', reason=0, symbol='EURUSD',
+                    volume='1', price='1', profit='0', commission='0', swap='0', fee='0')
+        other = replace(d, ticket='2')
+        self.native.history_deals_get.return_value = (object(),)
+        self.native.history_deals_total.return_value = 1
+        with patch('app.collector.gateway.normalize_deals', side_effect=[[d], [other], [other]]):
+            result = collect(self.request, self.native, self.windows)
+        self.assertEqual(result['deals'][0]['ticket'], '2')
+        self.assertTrue(result['rangeStableVerified'])
+        self.assertEqual(self.native.history_deals_get.call_count, 3)
+
+    def test_equal_count_changing_profit_is_rejected_with_bounded_reads(self):
+        from app.collector.contracts import RawDeal
+        from dataclasses import replace
+        d = RawDeal(ticket='1', order='1', position_id='1', time_msc=1700000000000,
+                    type=0, entry=0, magic='0', reason=0, symbol='EURUSD',
+                    volume='1', price='1', profit='0', commission='0', swap='0', fee='0')
+        self.native.history_deals_get.return_value = (object(),)
+        self.native.history_deals_total.return_value = 1
+        with patch('app.collector.gateway.normalize_deals', side_effect=[[replace(d, profit=str(n))] for n in range(4)]):
+            with self.assertRaisesRegex(CollectionError, 'HISTORY_UNAVAILABLE'):
+                collect(self.request, self.native, self.windows)
+        self.assertEqual(self.native.history_deals_get.call_count, 4)
+        self.native.shutdown.assert_called_once()
+        self.native.order_send.assert_not_called()
+
     def test_count_change_does_not_advance_history(self):
         self.native.history_deals_total.side_effect = [0, 1]
         with self.assertRaisesRegex(CollectionError, 'HISTORY_UNAVAILABLE'):
