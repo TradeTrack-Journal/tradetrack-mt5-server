@@ -308,7 +308,7 @@ class GatewayTests(unittest.TestCase):
 
     def test_unknown_investor_mode_fails_closed(self):
         self.windows.read_only_session.return_value = False
-        with patch('app.collector.gateway.time.monotonic', side_effect=[0, 11]):
+        with patch('app.collector.gateway.time.monotonic', side_effect=[0, 66]):
             with self.assertRaisesRegex(CollectionError, 'INVESTOR_UNVERIFIED'):
                 collect(self.request, self.native, self.windows)
         self.native.history_deals_get.assert_not_called()

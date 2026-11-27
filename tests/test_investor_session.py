@@ -126,10 +126,29 @@ class GatewayJournalTests(unittest.TestCase):
     def test_journal_cannot_admit_unknown_build(self):
         self.windows.read_only_session.return_value=False
         self.native.terminal_info.return_value.build=9999
-        with patch('app.collector.gateway.investor_session_evidence',return_value=True), patch('app.collector.gateway.time.monotonic',side_effect=[0,11]):
+        with patch('app.collector.gateway.investor_session_evidence',return_value=True), patch('app.collector.gateway.time.monotonic',side_effect=[0,66]):
             with self.assertRaisesRegex(CollectionError,'INVESTOR_UNVERIFIED'):
                 collect(self.request,self.native,self.windows)
         self.native.history_deals_get.assert_not_called()
+
+    def test_buffered_journal_arrives_after_fifty_seconds(self):
+        self.windows.read_only_session.return_value = False
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        def evidence(*args):
+            if clock[0] < 51:
+                self.native.history_deals_get.assert_not_called()
+                return False
+            return True
+        with patch('app.collector.gateway.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('app.collector.gateway.time.sleep', side_effect=sleep), \
+                patch('app.collector.gateway.investor_session_evidence', side_effect=evidence):
+            result = collect(self.request, self.native, self.windows)
+        self.assertTrue(result['investorVerified'])
+        self.assertEqual(result['investorVerificationMethod'], 'terminal_journal_read_only')
+        self.assertLess(clock[0], 65)
+        self.native.order_send.assert_not_called()
 
     def test_session_loss_during_read_discards_snapshot(self):
         self.windows.read_only_session.return_value=False

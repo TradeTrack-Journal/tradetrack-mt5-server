@@ -286,7 +286,10 @@ def collect(request, native=None, windows=None):
             # paths, process identity and both trading restrictions. Reads stay gated.
             # Busy terminals can repaint later than the successful native login.
             # Keep every identity/access check active and read no history while waiting.
-            caption_deadline = time.monotonic() + 10
+            # MT5 buffers its journal: production evidence arrived 50-52s late.
+            # Wait only when positive caption evidence is absent, within the
+            # parent's 125s hard deadline. Never infer access from trade_allowed.
+            caption_deadline = time.monotonic() + 65
             while True:
                 try:
                     identity()
@@ -294,7 +297,7 @@ def collect(request, native=None, windows=None):
                 except CollectionError as error:
                     if str(error) != "INVESTOR_UNVERIFIED" or time.monotonic() >= caption_deadline:
                         raise
-                    time.sleep(0.05)
+                    time.sleep(0.25)
             plan = plan_recent_history(datetime.now(timezone.utc))
             before_ms = credentials.get("historyBeforeMs")
             window = plan_history_before(before_ms) if before_ms is not None else plan.native_window
