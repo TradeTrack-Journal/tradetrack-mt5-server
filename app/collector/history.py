@@ -8,6 +8,7 @@ not prove that native deal timestamps represent UTC instants.
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
+import time
 
 from .contracts import UTC, EPOCH, DataError, HistoryWindow
 
@@ -43,3 +44,46 @@ def plan_history_before(before_ms):
         raise DataError("INVALID_WINDOW")
     end = EPOCH + timedelta(milliseconds=before_ms)
     return HistoryWindow(max(EPOCH, end - timedelta(days=31)), end)
+
+
+def scan_empty_history(native, before_ms, identity):
+    """Select older 31-day windows explicitly; a zero broad count is not coverage.
+
+    Two passes separated by a settling interval must agree that each window is
+    empty. Stop before any data, error, identity change or bounded work deadline.
+    Only the contiguous verified prefix may be used as the durable cursor.
+    The next job resumes there, so a long inactive gap never ends the backfill.
+    """
+    candidates = []
+    started = time.monotonic()
+    cursor = before_ms
+
+    def empty(window):
+        identity()
+        count = native.history_deals_total(*window.mt5_bounds())
+        if type(count) is not int or count < 0:
+            raise DataError('HISTORY_UNAVAILABLE')
+        if count > 0:
+            return False
+        rows = native.history_deals_get(*window.mt5_bounds())
+        count = native.history_deals_total(*window.mt5_bounds())
+        if rows is None or type(count) is not int or count < 0:
+            raise DataError('HISTORY_UNAVAILABLE')
+        # A boundary row outside the half-open interval conservatively stops scanning.
+        return len(rows) == 0 and count == 0
+
+    while cursor > 0 and len(candidates) < 64 and time.monotonic() - started < 4:
+        window = plan_history_before(cursor)
+        if not empty(window):
+            break
+        candidates.append(window)
+        cursor = window.start_ms
+    if not candidates:
+        return []
+    time.sleep(1)
+    verified = []
+    for window in candidates:
+        if time.monotonic() - started >= 8 or not empty(window):
+            break
+        verified.append({'startMs': window.start_ms, 'endMs': window.end_ms})
+    return verified

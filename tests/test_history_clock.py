@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 import unittest
+from unittest.mock import MagicMock, patch
 
 from app.collector.contracts import UTC, DataError, HistoryWindow
-from app.collector.history import plan_recent_history
+from app.collector.history import plan_recent_history, scan_empty_history
 from app.collector.normalization import normalize_deals
 from test_collector_data import deal
 
@@ -45,6 +46,69 @@ class HistoryClockTests(unittest.TestCase):
         for value in (None, datetime(2026, 1, 1), datetime.min.replace(tzinfo=UTC), datetime.max.replace(tzinfo=UTC)):
             with self.subTest(value=value), self.assertRaises(DataError):
                 plan_recent_history(value)
+
+
+class EmptyHistoryScanTests(unittest.TestCase):
+    def setUp(self):
+        self.native = MagicMock()
+        self.native.history_deals_total.return_value = 0
+        self.native.history_deals_get.return_value = ()
+        self.identity = MagicMock()
+        self.before = int(datetime(2026, 9, 29, tzinfo=UTC).timestamp() * 1000)
+        sleeper = patch('app.collector.history.time.sleep')
+        self.sleep = sleeper.start()
+        self.addCleanup(sleeper.stop)
+
+    def test_long_empty_gap_is_bounded_and_each_window_is_selected_twice(self):
+        windows = scan_empty_history(self.native, self.before, self.identity)
+        self.assertEqual(len(windows), 64)
+        self.assertGreater(windows[-1]['startMs'], 0)
+        self.assertEqual(self.native.history_deals_get.call_count, 128)
+        calls = self.native.history_deals_get.call_args_list
+        self.assertEqual(calls[:64], calls[64:])
+        for i, window in enumerate(windows):
+            self.assertEqual(window['endMs'], self.before if i == 0 else windows[i - 1]['startMs'])
+            self.assertLessEqual(window['endMs'] - window['startMs'], 31 * 86400000)
+        self.sleep.assert_called_once_with(1)
+
+    def test_false_zero_count_cannot_skip_a_month_containing_old_positions(self):
+        # Incident: broad history count was zero although the statement has September trades.
+        self.native.history_deals_get.return_value = (object(),)
+        self.assertEqual(scan_empty_history(self.native, self.before, self.identity), [])
+        self.native.history_deals_get.assert_called_once()
+
+    def test_delayed_history_in_second_pass_stops_at_the_last_verified_boundary(self):
+        self.native.history_deals_get.side_effect = [()] * 64 + [(), (object(),)]
+        windows = scan_empty_history(self.native, self.before, self.identity)
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(windows[0]['endMs'], self.before)
+
+    def test_reaches_epoch_without_count_shortcut_and_resumes_contiguously(self):
+        before = self.before
+        total = 0
+        while before:
+            windows = scan_empty_history(self.native, before, self.identity)
+            self.assertEqual(windows[0]['endMs'], before)
+            before = windows[-1]['startMs']
+            total += len(windows)
+        self.assertGreater(total, 600)
+
+    def test_native_error_and_identity_changes_never_certify_coverage(self):
+        self.native.history_deals_get.return_value = None
+        with self.assertRaisesRegex(DataError, 'HISTORY_UNAVAILABLE'):
+            scan_empty_history(self.native, self.before, self.identity)
+        self.identity.side_effect = RuntimeError('identity drift')
+        with self.assertRaisesRegex(RuntimeError, 'identity drift'):
+            scan_empty_history(self.native, self.before, self.identity)
+
+    def test_dense_month_stops_before_loading_its_deals(self):
+        self.native.history_deals_total.return_value = 500000
+        self.assertEqual(scan_empty_history(self.native, self.before, self.identity), [])
+        self.native.history_deals_get.assert_not_called()
+
+    def test_deadline_leaves_unverified_windows_for_the_next_job(self):
+        with patch('app.collector.history.time.monotonic', side_effect=[0, 0, 5, 9]):
+            self.assertEqual(scan_empty_history(self.native, self.before, self.identity), [])
 
 
 if __name__ == "__main__":

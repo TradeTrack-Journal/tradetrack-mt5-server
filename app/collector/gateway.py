@@ -7,7 +7,7 @@ import re
 import time
 
 from .contracts import DataError, EPOCH, HistoryWindow
-from .history import plan_recent_history, plan_history_before
+from .history import plan_recent_history, plan_history_before, scan_empty_history
 from .normalization import normalize_account, normalize_deals, normalize_positions
 from .clock_observation import sample as clock_sample, record as record_clock
 from .windows_inventory import InventoryError, WindowsTerminal, validate_data_path
@@ -365,6 +365,9 @@ def collect(request, native=None, windows=None):
                 # Conservative inclusive native endpoint: a boundary deal can delay completion, never skip it.
                 older_bounds = (EPOCH, window.start.replace(microsecond=0))
                 older_empty = count(older_bounds) == 0 and count(older_bounds) == 0
+            empty_windows = None
+            if count_verified and credentials.get('scanOlderHistory') is True:
+                empty_windows = scan_empty_history(native, window.start_ms, identity)
             identity()
             positions = normalize_positions(native.positions_get(), max_records=5000)
             account_info = identity()
@@ -380,6 +383,7 @@ def collect(request, native=None, windows=None):
                     "account": asdict(account),
                     "windowStartMs": window.start_ms, "windowEndMs": window.end_ms,
                     **({"rangeCountVerified": True, "rangeStableVerified": True, "olderHistoryEmpty": older_empty} if count_verified else {}),
+                    **({'emptyHistoryWindows': empty_windows} if empty_windows is not None else {}),
                     **({"backfillBeforeMs": before_ms} if before_ms is not None else {}),
                     **({"recentWindowFloorMs": recent_floor} if adaptive_recent else {}),
                     **({"recentBeforeMs": recent_before} if recent_before is not None else {}),

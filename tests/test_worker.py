@@ -46,6 +46,16 @@ class GatewayTests(unittest.TestCase):
         self.native.order_send.assert_not_called()
         self.assertNotIn('investorPassword', self.request['credentials'])
 
+    def test_older_scan_is_negotiated_and_preserves_wire_window_and_access_guards(self):
+        self.request['credentials']['scanOlderHistory'] = True
+        with patch('app.collector.gateway.scan_empty_history', return_value=[]) as scan:
+            result = collect(self.request, self.native, self.windows)
+        scan.assert_called_once()
+        self.assertEqual(scan.call_args.args[1], result['windowStartMs'])
+        self.assertEqual(result['emptyHistoryWindows'], [])
+        self.assertLessEqual(result['windowEndMs'] - result['windowStartMs'], 31 * 86400000)
+        self.native.order_send.assert_not_called()
+
     def test_equal_count_different_tickets_must_settle(self):
         from app.collector.contracts import RawDeal
         from dataclasses import replace
