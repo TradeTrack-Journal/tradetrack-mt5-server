@@ -367,7 +367,8 @@ def collect(request, native=None, windows=None):
                 older_empty = count(older_bounds) == 0 and count(older_bounds) == 0
             empty_windows = None
             if count_verified and credentials.get('scanOlderHistory') is True:
-                empty_windows = scan_empty_history(native, window.start_ms, identity)
+                empty_windows = scan_empty_history(native, window.start_ms, identity,
+                                                   max_windows=credentials.get('emptyHistoryWindowLimit', 64))
             identity()
             positions = normalize_positions(native.positions_get(), max_records=5000)
             account_info = identity()

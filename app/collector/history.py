@@ -46,7 +46,7 @@ def plan_history_before(before_ms):
     return HistoryWindow(max(EPOCH, end - timedelta(days=31)), end)
 
 
-def scan_empty_history(native, before_ms, identity):
+def scan_empty_history(native, before_ms, identity, max_windows=64):
     """Select older 31-day windows explicitly; a zero broad count is not coverage.
 
     Two passes separated by a settling interval must agree that each window is
@@ -54,6 +54,8 @@ def scan_empty_history(native, before_ms, identity):
     Only the contiguous verified prefix may be used as the durable cursor.
     The next job resumes there, so a long inactive gap never ends the backfill.
     """
+    if type(max_windows) is not int or not 1 <= max_windows <= 1024:
+        raise DataError('INVALID_WINDOW')
     candidates = []
     started = time.monotonic()
     cursor = before_ms
@@ -72,7 +74,7 @@ def scan_empty_history(native, before_ms, identity):
         # A boundary row outside the half-open interval conservatively stops scanning.
         return len(rows) == 0 and count == 0
 
-    while cursor > 0 and len(candidates) < 64 and time.monotonic() - started < 4:
+    while cursor > 0 and len(candidates) < max_windows and time.monotonic() - started < 4:
         window = plan_history_before(cursor)
         if not empty(window):
             break

@@ -77,6 +77,15 @@ class EmptyHistoryScanTests(unittest.TestCase):
         self.assertEqual(scan_empty_history(self.native, self.before, self.identity), [])
         self.native.history_deals_get.assert_called_once()
 
+    def test_negotiated_larger_batch_covers_decades_without_repeated_logins(self):
+        windows = scan_empty_history(self.native, self.before, self.identity, max_windows=1024)
+        self.assertEqual(windows[-1]['startMs'], 0)
+        self.assertGreater(len(windows), 600)
+        self.assertLessEqual(len(windows), 1024)
+        for invalid in (0, 1025, True, '1024'):
+            with self.subTest(invalid=invalid), self.assertRaises(DataError):
+                scan_empty_history(self.native, self.before, self.identity, max_windows=invalid)
+
     def test_delayed_history_in_second_pass_stops_at_the_last_verified_boundary(self):
         self.native.history_deals_get.side_effect = [()] * 64 + [(), (object(),)]
         windows = scan_empty_history(self.native, self.before, self.identity)
