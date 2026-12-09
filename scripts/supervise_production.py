@@ -12,6 +12,7 @@ import time
 
 from app.collector.node_agent import InventoryAgent, load_config
 from app.collector.server_preparation import start_terminal
+from app.collector.server_builder import validate_builder
 from app.collector.windows_inventory import WindowsTerminal
 
 
@@ -37,6 +38,16 @@ def load_token(path):
     finally:
         c.memset(result.data, 0, result.size)
         kernel.LocalFree(result.data)
+
+
+def configured_builders(directory):
+    manifest = directory / 'server-builders.json'
+    paths = json.loads(manifest.read_text(encoding='utf-8-sig')) if manifest.exists() else [
+        str(directory.parent / 'server-builder' / 'terminal64.exe')]
+    if (not isinstance(paths, list) or not 1 <= len(paths) <= 16 or
+            any(not isinstance(path, str) or not Path(path).is_absolute() for path in paths)):
+        raise RuntimeError('INVALID_BUILDER_CONFIG')
+    return [str(validate_builder(path, 'validation', 'validation')) for path in paths]
 
 
 def main():
@@ -98,8 +109,8 @@ def main():
                             '--config', str(directory / 'agent.json'),
                             '--log', str(directory / 'health-watchdog.jsonl')] if args.watchdog else
                            [str(python), '-m', 'scripts.run_mt5_worker',
-                            '--config', str(directory / 'agent.json'), '--drain-file', str(directory / 'worker.drain'),
-                            '--builder', str(directory.parent / 'server-builder' / 'terminal64.exe')])
+                            '--config', str(directory / 'agent.json'), '--drain-file', str(directory / 'worker.drain')]
+                           + [part for builder in configured_builders(directory) for part in ('--builder', builder)])
                 with (directory / f'{stamp}.stdout.log').open('ab') as out, (directory / f'{stamp}.stderr.log').open('ab') as err:
                     child = subprocess.Popen(command,
                         cwd=repo, env=child_env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,

@@ -3,7 +3,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import time
 
@@ -154,18 +153,14 @@ def close_terminal(native, executable):
 
 class ServerPreparation:
     def __init__(self, builder):
-        self.builder = Path(builder).resolve()
-        validate_builder(self.builder, 'validation', 'validation')
+        paths = builder if isinstance(builder, (list, tuple)) else [builder]
+        self.builders = [validate_builder(path, 'validation', 'validation') for path in paths]
+        self.builder = self.builders[0]
         self.native = ServerBuilder()
         self.retry_at = {}
 
     def once(self, workers):
-        if not workers:
-            return None
-        # A newly discovered name in any idle slot propagates without waiting
-        # for another user to request it. Keep all existing names and builds.
-        from .catalogue_sync import synchronize_once, verified_snapshot
-        # A failed inventory is unknown, not proof that a server is absent.
+        from .catalogue_sync import synchronize_once, verified_snapshot, install_catalogue
         workers = [worker for worker in workers if verified_snapshot(worker)]
         if not workers:
             return None
@@ -173,75 +168,48 @@ class ServerPreparation:
         if synchronized:
             return synchronized
         requests = workers[0].client.call('/config').get('preparationRequests', [])
+        builders = getattr(self, 'builders', [self.builder])
         for request in requests[:100]:
             server, company = request.get('serverName'), request.get('company')
             validate_builder(self.builder, company, server)
-            missing = [w for w in workers if server not in w.inventory.last_snapshots.get(w.slot['id'], {}).get('serverNames', [])]
-            if not missing or time.monotonic() < self.retry_at.get(server, 0):
-                continue
-            if not self.native.find_process(str(self.builder))[0]:
-                start_terminal(self.builder)
-                return {'state': 'BUILDER_STARTING', 'serverName': server}
-            self.retry_at[server] = time.monotonic() + 15
-            try:
-                result = self.native.search(str(self.builder), company, server)
-            except InventoryError as exc:
-                if str(exc) == 'DISCOVERY_UI_BUSY_0_0':
-                    self.retry_at.pop(server, None)
-                    return {'state': 'BUILDER_STARTING', 'serverName': server}
-                raise
-            self.retry_at[server] = time.monotonic() + 300
-            if result['state'] != 'PRESENT':
-                workers[0].client.call('/preparation-missing', {'serverName': server})
-                return {'state': result['state'], 'serverName': server}
-            # Preserve every observed name, including manually added slot servers.
-            names = set(result['serverNames'])
-            eligible = [w for w in missing if w.slot['id'] in w.inventory.sessions and set(w.inventory.last_snapshots.get(w.slot['id'], {}).get('serverNames', [])).issubset(names)]
-            if not eligible:
-                raise InventoryError('BUILDER_CATALOG_INCOMPLETE')
-            with self.native.inventory_lock(str(self.builder)):
-                close_terminal(self.native, self.builder)
-                source = self.builder.parent / 'config' / 'servers.dat'
-                data = source.read_bytes()
-                digest = sha256(data).hexdigest()
-                artifact = self.builder.parent.parent / 'server-catalogs' / digest
-                artifact.mkdir(parents=True, exist_ok=True)
-                frozen = artifact / 'servers.dat'
-                if frozen.exists() and frozen.read_bytes() != data:
-                    raise InventoryError('ARTIFACT_HASH_MISMATCH')
-                if not frozen.exists():
-                    frozen.write_bytes(data)
-            for worker in eligible:
-                executable = Path(worker.slot['executablePath']).resolve()
-                target_root = Path(worker.slot['dataPath']).resolve()
-                if target_root != executable.parent or self.builder.parent == target_root:
-                    raise InventoryError('INVALID_SLOT_PATH')
-                marker = target_root / '.server-preparing'
-                with self.native.inventory_lock(str(executable)):
-                    session = worker.inventory.sessions[worker.slot['id']]
-                    if self.native.find_process(str(executable))[1] != session['processIdentity']:
-                        raise InventoryError('TERMINAL_CHANGED')
-                    if catalogue_fingerprint(str(target_root)) != worker.catalog_hash:
-                        raise InventoryError('TERMINAL_CHANGED')
-                    with marker.open('x'):
-                        pass
-                    try:
-                        worker.client.call(f"/slots/{worker.slot['id']}/prepare", {'generation': session['generation']})
-                        stop_fenced_terminal(self.native, executable, session['processIdentity'], worker.client, worker.slot['id'])
-                        if self.native.find_process(str(executable))[0]:
-                            raise InventoryError('SLOT_MUST_BE_STOPPED')
-                        target = target_root / 'config' / 'servers.dat'
-                        backup = artifact / (worker.slot['id'] + '-' + str(time.time_ns()) + '.previous.servers.dat')
-                        shutil.copy2(target, backup)
-                        temporary = target.with_name('servers.dat.preparing')
-                        with temporary.open('xb') as output:
-                            output.write(data)
-                        if sha256(temporary.read_bytes()).hexdigest() != digest or self.native.find_process(str(executable))[0]:
-                            raise InventoryError('CATALOG_INSTALL_CONFLICT')
-                        os.replace(temporary, target)
-                        start_terminal(executable)
-                        worker.inspected_at = 0
-                    finally:
-                        marker.unlink(missing_ok=True)
-            return {'state': 'AWAITING_FRESH_INVENTORY', 'serverName': server, 'slots': len(eligible), 'catalogHash': digest}
+            missing = [w for w in workers if server not in w.inventory.last_snapshots[w.slot['id']]['serverNames']]
+            for builder in builders:
+                build = self.native.terminal_build(str(builder))
+                compatible = [w for w in missing if w.windows.terminal_build(w.slot['executablePath']) == build]
+                key = (server, str(builder))
+                if not compatible or time.monotonic() < self.retry_at.get(key, 0):
+                    continue
+                if not self.native.find_process(str(builder))[0]:
+                    start_terminal(builder)
+                    return {'state': 'BUILDER_STARTING', 'serverName': server, 'terminalBuild': build}
+                try:
+                    result = self.native.search(str(builder), company, server)
+                    if result['state'] != 'PRESENT' and company != server:
+                        result = self.native.search(str(builder), server, server)
+                except InventoryError as exc:
+                    if str(exc) == 'DISCOVERY_UI_BUSY_0_0':
+                        return {'state': 'BUILDER_STARTING', 'serverName': server, 'terminalBuild': build}
+                    raise
+                if result['state'] != 'PRESENT':
+                    # Another build/search may still find it. The API expires only
+                    # genuinely unobserved, never-collected requests after 15 min.
+                    self.retry_at[key] = time.monotonic() + 300
+                    return {'state': result['state'], 'serverName': server, 'terminalBuild': build}
+                with self.native.inventory_lock(str(builder)):
+                    pid, identity = self.native.find_process(str(builder))
+                    before = catalogue_fingerprint(builder.parent)
+                    names = set(self.native.visible_servers(pid, str(builder), identity, managed_login=True, dialog_timeout=10))
+                    if server not in names or not 0 < len(names) <= 2000:
+                        raise InventoryError('BUILDER_CATALOG_INCOMPLETE')
+                    data = (builder.parent / 'config' / 'servers.dat').read_bytes()
+                    if (sha256(data).hexdigest() != before or catalogue_fingerprint(builder.parent) != before or
+                            self.native.process_identity(pid, str(builder)) != identity):
+                        raise InventoryError('CATALOGUE_CHANGED')
+                eligible = [w for w in compatible if set(w.inventory.last_snapshots[w.slot['id']]['serverNames']).issubset(names)]
+                if not eligible:
+                    raise InventoryError('BUILDER_CATALOG_INCOMPLETE')
+                # Exactly one idle, same-build slot. The common installer owns
+                # fencing, restart limits, backups and offline-only replacement.
+                installed = install_catalogue(eligible[0], data, names, build)
+                return dict(installed, serverName=server, terminalBuild=build)
         return None

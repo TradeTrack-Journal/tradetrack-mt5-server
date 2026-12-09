@@ -55,7 +55,7 @@ def main():
     parser.add_argument("--config")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--drain-file", help="Stop claiming and exit after in-flight jobs finish when this file exists")
-    parser.add_argument("--builder", help="Dedicated credential-free server-builder terminal")
+    parser.add_argument("--builder", action="append", help="Dedicated credential-free server-builder terminal; repeat for each MT5 build")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
