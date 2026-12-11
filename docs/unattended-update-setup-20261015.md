@@ -70,6 +70,14 @@ change; do not delete account bases or unique archived versions automatically.
 
 ## Production rollout gate
 
+Before rollout, include cold-storage housekeeping in the health review:
+inspect `TradeTrack MT5 Cold Storage Maintenance` and
+`C:\TradeTrack\worker\cold-storage\status.json`. Its hourly bounded pass
+preserves old quote caches and journals using verified NTFS compression.
+See [storage-and-transport-20261211.md](storage-and-transport-20261211.md).
+Review nonzero completed task results, status older than two hours while the
+worker operates, and free space below 10 GiB. Keep archive deduplication too.
+
 The production worker remains a standard-user process. Do not launch production terminals as SYSTEM. Before promotion, validate authenticated IPC, account identity, read-only access, server catalogue handling and actual collection on one fenced canary. Permit the specific build in both API and collector only after validation, then roll out one idle slot at a time with backups, existing restart budgets and collection checks. Stop and roll back on failure.
 
 Build 6259 is **not approved** by this package. A credential-free initialize probe timed out, which is inconclusive rather than proof of incompatibility. Automatically allowing every signed new build would skip the required checks. Fully automatic production rollout is therefore not activated by the staging task.
