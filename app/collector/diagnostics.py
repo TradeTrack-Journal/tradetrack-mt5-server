@@ -1,4 +1,37 @@
 """Fixed diagnostic vocabulary. Never forward response/native text or identifiers."""
+import errno
+import socket
+import ssl
+from urllib.error import URLError
+
+TRANSPORT_REASONS = {'DNS_FAILURE', 'TLS_CERTIFICATE_FAILED', 'TLS_FAILED',
+                     'CONNECT_TIMEOUT', 'CONNECTION_REFUSED', 'CONNECTION_RESET',
+                     'NETWORK_UNREACHABLE', 'LOCAL_DISK_FULL', 'TRANSPORT_UNKNOWN'}
+
+
+def transport_reason(error):
+    # Exception strings may contain URLs, proxy details or credentials. Classify
+    # only exception types and numeric OS codes; never persist the native text.
+    cause = error.reason if isinstance(error, URLError) else error
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return 'TLS_CERTIFICATE_FAILED'
+    if isinstance(cause, ssl.SSLError):
+        return 'TLS_FAILED'
+    if isinstance(cause, socket.gaierror):
+        return 'DNS_FAILURE'
+    if isinstance(cause, TimeoutError):
+        return 'CONNECT_TIMEOUT'
+    code = getattr(cause, 'winerror', None) or getattr(cause, 'errno', None)
+    if code in (errno.ECONNREFUSED, 10061):
+        return 'CONNECTION_REFUSED'
+    if code in (errno.ECONNRESET, errno.ECONNABORTED, 10053, 10054):
+        return 'CONNECTION_RESET'
+    if code in (errno.ENETUNREACH, errno.EHOSTUNREACH, 10051, 10065):
+        return 'NETWORK_UNREACHABLE'
+    if code in (errno.ENOSPC, 112):
+        return 'LOCAL_DISK_FULL'
+    return 'TRANSPORT_UNKNOWN'
+
 OPERATIONS = {'config', 'inventory', 'session', 'report', 'claim', 'credentials',
               'heartbeat', 'complete', 'fail', 'prepare', 'preparation-missing', 'initialize', 'login'}
 CRITICAL_API_REASONS = {'ACCOUNT_IDENTITY_MISMATCH', 'RESULT_CONFLICT'}
@@ -73,8 +106,10 @@ def native_fields(code):
 
 
 def error_fields(error):
+    transport = getattr(error, 'transport_reason', None)
     return {**api_fields(getattr(error, 'operation', None), getattr(error, 'reason', None)),
-            **native_fields(getattr(error, 'native_code', None))}
+            **native_fields(getattr(error, 'native_code', None)),
+            **({'transportReason': transport} if transport in TRANSPORT_REASONS else {})}
 
 
 def explanation(code, reason=None):

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import re
+import random
 import time
 
 from .node_agent import AgentError
@@ -12,6 +13,15 @@ from .diagnostics import error_fields
 def error_code(error):
     code = str(error) if isinstance(error, (AgentError, InventoryError)) else 'WORKER_FAILED'
     return code if re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', code) else 'WORKER_FAILED'
+
+
+def retry_delay(code, failures):
+    delay = min(300, 10 * 2 ** min(max(0, failures - 1), 5))
+    if code in {'API_UNAVAILABLE', 'API_HTTP_500', 'API_HTTP_502', 'API_HTTP_503', 'API_HTTP_504'}:
+        # A recovered API must not leave the entire pool asleep for five minutes.
+        # Keep bounded retries and spread retries; auth/rate-limit policy is unchanged.
+        return min(30, delay) + random.uniform(0, 5)
+    return delay
 
 
 @dataclass
@@ -43,7 +53,7 @@ def run_slots(workers, emit, preparation=None, once=False, stop=lambda: False,
         nonlocal failed
         code = error_code(error)
         state.failures += 1
-        state.due = clock() + min(300, 10 * 2 ** min(state.failures - 1, 5))
+        state.due = clock() + retry_delay(code, state.failures)
         state.worker.inspected_at = 0
         # Retain sessions/restart intent. Refresh authoritative config on next attempt.
         state.connected = False

@@ -10,16 +10,17 @@ from urllib import error, parse, request
 from uuid import uuid4
 
 from app.collector.windows_inventory import InventoryError, collect_inventory
-from app.collector.diagnostics import API_REASONS, api_fields, native_fields
+from app.collector.diagnostics import API_REASONS, api_fields, native_fields, transport_reason, TRANSPORT_REASONS
 
 
 class AgentError(Exception):
-    def __init__(self, code, operation=None, reason=None, *, native_code=None):
+    def __init__(self, code, operation=None, reason=None, *, native_code=None, transport=None):
         super().__init__(code)
         fields = api_fields(operation, reason)
         self.operation = fields.get('operation')
         self.reason = fields.get('apiReason')
         self.native_code = native_fields(native_code).get('nativeErrorCode')
+        self.transport_reason = transport if transport in TRANSPORT_REASONS else None
 
 
 def response_reason(response):
@@ -86,9 +87,9 @@ class NodeClient:
                     if int(retry_after) > 10:
                         raise AgentError("API_RETRY_LATER", operation) from None
                     retry_delay = max(retry_delay, int(retry_after))
-            except (OSError, error.URLError):
+            except (OSError, error.URLError) as exc:
                 if attempt == 2:
-                    raise AgentError("API_UNAVAILABLE", operation) from None
+                    raise AgentError("API_UNAVAILABLE", operation, transport=transport_reason(exc)) from None
             except (ValueError, UnicodeError):
                 raise AgentError("API_RESPONSE_INVALID", operation) from None
             time.sleep(retry_delay)
